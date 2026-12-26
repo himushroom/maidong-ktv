@@ -139,6 +139,10 @@ class MicActivator {
                         consecutiveFails = 0
                     }
                 }
+            } catch (e: SecurityException) {
+                // 权限可在运行中被撤销，等待再次授权后重试。
+                Log.w(tag, "mic permission unavailable", e)
+                sleepQuietly(5000)
             } catch (e: Throwable) {
                 Log.w(tag, "mic keep-alive error: ${e.message}")
                 sleepQuietly(5000)
