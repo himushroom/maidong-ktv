@@ -24,6 +24,7 @@ class LocalRemoteServer(private val context: Context) {
     )
 
     interface Callback {
+        fun micCertificate(): ByteArray? = null
         fun statusJson(): String
         fun catalogJson(): String
         fun queueJson(): String
@@ -153,6 +154,9 @@ class LocalRemoteServer(private val context: Context) {
                 lastActivityAtMs = System.currentTimeMillis()
                 val response = when {
                     pageRequest -> asset("mobile/index.html", "text/html; charset=utf-8")
+                    method == "GET" && path == "/maidong.cer" -> callback?.micCertificate()?.let {
+                        ApiResponse(200, contentType = "application/x-x509-ca-cert", bytes = it)
+                    } ?: ApiResponse(404, error("NOT_FOUND", "请先在电视上选择首次设置"))
                     path == "/mobile/app.css" -> asset("mobile/app.css", "text/css; charset=utf-8")
                     path == "/mobile/logo.css" -> asset("mobile/logo.css", "text/css; charset=utf-8")
                     path == "/mobile/app.js" -> asset("mobile/app.js", "application/javascript; charset=utf-8")

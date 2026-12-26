@@ -23,7 +23,50 @@ internal class PhoneMic(val address: InetAddress, initialVolume: Int) {
     @Volatile private var stopped = false
     @Volatile private var socket: DatagramSocket? = null
 
-    fun start(onEnd: (String) -> Unit) {
+    @Volatile var web: WebMicServer? = null
+        private set
+    @Volatile var webError = false
+        private set
+    @Volatile var allowCertificate = false
+        set(value) {
+            if (field && !value) waitingSince = SystemClock.elapsedRealtime()
+            field = value
+        }
+    @Volatile private var waitingSince = 0L
+    @Volatile private var last = 0L
+    private var owner = ""
+    private var sequence = -1L
+    private var output: AudioTrack? = null
+    private var applied = -1
+
+    fun start(context: android.content.Context, onEnd: (String) -> Unit) {
+        last = SystemClock.elapsedRealtime()
+        thread(name = "KTV HTTPS setup") {
+            try {
+                if (android.os.Build.VERSION.SDK_INT < 21) {
+                    webError = true
+                    return@thread
+                }
+                val ip = checkNotNull(address.hostAddress)
+                val identity = MicIdentity.load(context.noBackupFilesDir, ip)
+                val pages = listOf("index.html", "mic.css", "mic.js", "capture.js").associate {
+                    val path = if (it == "index.html") "/" else "/$it"
+                    path to context.assets.open("phone/$it").bufferedReader().use { file -> file.readText() }
+                }
+                if (stopped) return@thread
+                val server = WebMicServer(ip, identity, pages, { peer, seq, pcm ->
+                    play("web:$peer", seq, 24000, 1, pcm, 0, pcm.size)
+                })
+                server.start(6000, true)
+                web = server
+                if (stopped) closeWeb()
+            } catch (error: Exception) {
+                android.util.Log.w("PhoneMic", "HTTPS initialization failed", error)
+                webError = true
+            } catch (error: LinkageError) {
+                webError = true
+            }
+        }
         thread(name = "KTV phone input") {
             var message = "等待超时，手机话筒已关闭"
             try {
@@ -32,7 +75,6 @@ internal class PhoneMic(val address: InetAddress, initialVolume: Int) {
                     if (stopped) return@thread
                     udp.bind(InetSocketAddress(address, Vban.PORT))
                     udp.soTimeout = 200
-                    // Keep the kernel queue short so delayed audio cannot accumulate.
                     udp.receiveBufferSize = 8192
                     listen(udp)
                 }
@@ -42,10 +84,19 @@ internal class PhoneMic(val address: InetAddress, initialVolume: Int) {
                 message = "话筒连接异常，请检查网络和电视音频输出后重试"
             } finally {
                 socket = null
-                receiving = false
-                if (!stopped) onEnd(message)
+                val notify = !stopped
+                stopped = true
+                closeWeb()
+                releaseAudio()
+                if (notify) onEnd(message)
             }
         }
+    }
+
+    private fun closeWeb() {
+        val server = web ?: return
+        web = null
+        server.stop()
     }
 
     fun stop() {
@@ -56,53 +107,66 @@ internal class PhoneMic(val address: InetAddress, initialVolume: Int) {
     private fun listen(udp: DatagramSocket) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val filter = Vban.Filter(code)
-        // One extra byte ensures oversized, truncated packets fail validation too.
         val bytes = ByteArray(Vban.MAX_BYTES + 1)
         val packet = DatagramPacket(bytes, bytes.size)
-        var last = SystemClock.elapsedRealtime()
-        var output: AudioTrack? = null
-        var applied = -1
-        try {
-            while (!stopped) {
-                val now = SystemClock.elapsedRealtime()
-                if (now - last >= 120000) break
-                if (output != null && now - last >= 600) {
-                    receiving = false
-                    output.release()
-                    output = null
-                }
-                packet.length = bytes.size
-                try {
-                    udp.receive(packet)
-                } catch (_: SocketTimeoutException) {
-                    continue
-                }
-                val at = SystemClock.elapsedRealtime()
-                if (!filter.accept(bytes, packet.length, packet.address, at)) continue
-                last = at
-                if (output == null) {
-                    output = openTrack(filter.rate, filter.channels)
-                    applied = -1
-                }
-                val level = volume.coerceIn(0, 100)
-                if (level != applied) {
-                    val gain = level / 100f
-                    @Suppress("DEPRECATION")
-                    output.setStereoVolume(gain, gain)
-                    applied = level
-                }
-                if (output.playState != AudioTrack.PLAYSTATE_PLAYING) output.play()
-                var offset = Vban.HEADER
-                while (!stopped && offset < packet.length) {
-                    val written = output.write(bytes, offset, packet.length - offset)
-                    check(written > 0)
-                    offset += written
-                }
-                receiving = true
+        while (!stopped) {
+            val idle = SystemClock.elapsedRealtime() - last
+            if (idle >= 120000 && !allowCertificate &&
+                SystemClock.elapsedRealtime() - waitingSince >= 120000) break
+            if (idle >= 600 && receiving) releaseIfIdle()
+            packet.length = bytes.size
+            try {
+                udp.receive(packet)
+            } catch (_: SocketTimeoutException) {
+                continue
             }
-        } finally {
-            output?.release()
+            if (filter.accept(bytes, packet.length, packet.address, SystemClock.elapsedRealtime())) {
+                play("udp", null, filter.rate, filter.channels, bytes, Vban.HEADER, packet.length)
+            }
         }
+    }
+
+    @Synchronized private fun releaseIfIdle() {
+        if (SystemClock.elapsedRealtime() - last >= 600) releaseAudio()
+    }
+
+    @Synchronized private fun releaseAudio() {
+        output?.release()
+        output = null
+        receiving = false
+        applied = -1
+        sequence = -1
+        owner = ""
+    }
+
+    /** HTTPS and VBAN share a single output. Drop stale frames and never mix two microphones. */
+    @Synchronized private fun play(source: String, seq: Long?, rate: Int, channels: Int,
+                                  data: ByteArray, start: Int, end: Int): Boolean {
+        if (stopped) return false
+        val now = SystemClock.elapsedRealtime()
+        if (now - last >= 600) releaseAudio()
+        if (owner.isNotEmpty() && owner != source) return false
+        if (seq != null && seq <= sequence) return true
+        owner = source
+        if (seq != null) sequence = seq
+        val track = output ?: openTrack(rate, channels).also { output = it }
+        val level = volume.coerceIn(0, 100)
+        if (level != applied) {
+            val gain = level / 100f
+            @Suppress("DEPRECATION")
+            track.setStereoVolume(gain, gain)
+            applied = level
+        }
+        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
+        var offset = start
+        while (!stopped && offset < end) {
+            val written = track.write(data, offset, end - offset)
+            check(written > 0)
+            offset += written
+        }
+        last = SystemClock.elapsedRealtime()
+        receiving = !stopped
+        return receiving
     }
 
     @Suppress("DEPRECATION")

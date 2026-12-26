@@ -176,7 +176,7 @@ class MainActivity : AppCompatActivity() {
      */
     val store: KtvStore = KtvStore()
     private val remoteServer by lazy { LocalRemoteServer(this) }
-    private var phoneMic: PhoneMic? = null
+    @Volatile private var phoneMic: PhoneMic? = null
     @Volatile private var remoteStateVersion = 1L
     private val remoteSongCache = Collections.synchronizedMap(LinkedHashMap<String, Song>())
 
@@ -3424,32 +3424,71 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (phoneMic?.address != address) stopPhoneMic()
+        val mint = Color.rgb(107, 237, 201)
+        val soft = Color.rgb(211, 202, 232)
+        val compact = resources.displayMetrics.widthPixels < dp(700)
+        val side = dp(if (compact) 132 else 168)
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(12), dp(18), dp(12))
+            setPadding(dp(20), dp(14), dp(20), dp(12))
             background = ContextCompat.getDrawable(context, R.drawable.bg_tuning_dialog)
         }
-        val status = label("", 18, GOLD)
-        val details = label("", 17, Color.WHITE)
-        val level = label("", 16, GOLD).apply { gravity = Gravity.CENTER }
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val status = label("手机话筒", 17, mint).apply { setTypeface(typeface, Typeface.BOLD) }
+        val card = FrameLayout(this).apply {
+            background = roundedBg(Color.rgb(44, 33, 68), 14, Color.argb(62, 255, 255, 255), 1)
+        }
+        val qr = ImageView(this).apply {
+            contentDescription = "手机话筒二维码"
+            background = roundedBg(Color.WHITE, 12, 0, 0)
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+        }
+        val placeholder = label("麦动  KTV\n\n开启后扫码", 15, GOLD).apply { gravity = Gravity.CENTER }
+        card.addView(placeholder, FrameLayout.LayoutParams(-1, -1))
+        card.addView(qr, FrameLayout.LayoutParams(-1, -1))
+        row.addView(card, LinearLayout.LayoutParams(side, side))
+        val copy = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+        val heading = label("iPhone 随身话筒", if (compact) 19 else 23, Color.WHITE).apply {
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val details = label("", if (compact) 13 else 15, soft)
+        val code = label("", if (compact) 12 else 14, GOLD).apply {
+            typeface = Typeface.MONOSPACE
+        }
+        copy.addView(heading)
+        copy.addView(details)
+        copy.addView(code)
+        row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         panel.addView(status)
-        panel.addView(details)
-        panel.addView(label("安卓打开「麦动话筒」输入电视 IP 和话筒码。\niPhone 用 VBAN Talkie，流名填话筒码，选 48 kHz / 16 位 / 单声道。", 14, Color.WHITE))
-        panel.addView(label("先调低电视音量，远离音箱。仅限可信家庭网络，音频未加密。", 13, Color.LTGRAY))
+        panel.addView(row, LinearLayout.LayoutParams(-1, -2))
+        panel.addView(View(this).apply { setBackgroundColor(Color.argb(42,255,255,255)) },
+            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(14); bottomMargin = dp(6) })
+        val level = label("", 14, GOLD).apply { gravity = Gravity.CENTER }
         val scroll = android.widget.ScrollView(this).apply { addView(panel) }
         val dialog = AlertDialog.Builder(this).setView(scroll).create()
-        val toggle = button("") {
-            if (phoneMic != null) {
-                stopPhoneMic()
-            } else {
-                val session = PhoneMic(address, micVolume)
-                phoneMic = session
-                session.start { message ->
-                    main.post {
-                        if (phoneMic === session) {
-                            stopPhoneMic()
-                            toast(message)
-                        }
+        var setup = false
+        var lastUrl: String? = null
+        var lastLayout = ""
+        var setupStarted = 0L
+        fun finishSetup() {
+            if (setup) phoneMic?.allowCertificate = false
+            setup = false
+        }
+        fun startSession() {
+            if (Vban.privateAddress(localIp()) != address) {
+                toast("网络已切换，请重新打开手机话筒")
+                return
+            }
+            val session = PhoneMic(address, micVolume)
+            phoneMic = session
+            session.start(applicationContext) { message ->
+                main.post {
+                    if (phoneMic === session) {
+                        stopPhoneMic()
+                        toast(message)
                     }
                 }
             }
@@ -3461,33 +3500,86 @@ class MainActivity : AppCompatActivity() {
             saveState()
             remoteStateVersion++
         }
+        fun action(title: String, click: () -> Unit) = button(title) { click() }.apply {
+            textSize = if (compact) 13f else 15f
+            gravity = Gravity.CENTER
+            setPadding(dp(if (compact) 6 else 12), dp(4), dp(if (compact) 6 else 12), dp(4))
+        }
+        val toggle = action("开启话筒") {
+            finishSetup()
+            if (phoneMic == null) startSession() else stopPhoneMic()
+        }
+        val help = action("首次设置") {
+            if (setup) finishSetup()
+            else if (phoneMic?.web != null && remoteServer.isRunning()) {
+                setup = true
+                setupStarted = android.os.SystemClock.elapsedRealtime()
+                phoneMic?.allowCertificate = true
+            } else toast("请先开启话筒，等待二维码出现")
+        }
         val controls = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             addView(toggle)
-            addView(button("－") { changeVolume(-5) })
+            addView(help)
+            addView(action("－") { changeVolume(-5) })
             addView(level)
-            addView(button("＋") { changeVolume(5) })
-            addView(button("返回") { dialog.dismiss() })
+            addView(action("＋") { changeVolume(5) })
+            addView(action("返回") { dialog.dismiss() })
         }
         panel.addView(controls)
         val refresh = object : Runnable {
             override fun run() {
-                if (!dialog.isShowing) return
-                val session = phoneMic
-                status.text = when {
-                    session == null -> "手机话筒 · 已关闭"
-                    session.receiving -> "手机话筒 · 已收到声音"
-                    else -> "手机话筒 · 等待传声（空闲 2 分钟关闭）"
+                if (!dialog.isShowing) {
+                    finishSetup()
+                    return
                 }
-                details.text = "电视 IP  ${address.hostAddress}    UDP  ${Vban.PORT}\n话筒码  ${session?.code ?: "开启后显示"}"
+                val session = phoneMic
+                val server = session?.web
+                if (session == null || android.os.SystemClock.elapsedRealtime() - setupStarted > 600000)
+                    finishSetup()
+                val url = if (setup) "http://${address.hostAddress}:${remoteServer.port()}/maidong.cer" else server?.url
+                if (lastUrl != url) {
+                    qr.setImageBitmap(url?.let { qrBitmap(it, side - dp(10)) })
+                    lastUrl = url
+                }
+                qr.visibility = if (url == null) View.GONE else View.VISIBLE
+                placeholder.visibility = if (url == null) View.VISIBLE else View.GONE
+                placeholder.text = when {
+                    session == null -> "麦动  KTV\n\n开启后扫码"
+                    session.webError -> "网页不可用\n可用安卓话筒"
+                    else -> "准备二维码…"
+                }
+                status.text = when {
+                    setup -> "首次设置   /   核对证书"
+                    session == null -> "手机话筒   /   未开启"
+                    session.receiving -> "手机话筒   /   已收到声音"
+                    else -> "手机话筒   /   等待传声"
+                }
+                heading.text = if (setup) "仅在自家电视上设置" else "iPhone 随身话筒"
+                details.text = when {
+                    setup -> "扫码下载，先核对 SHA-256 指纹再安装。\n在「关于本机 → 证书信任设置」开启信任。"
+                    session == null -> "连接同一家庭网络，开启后用相机扫码。\n先调低电视音量，手机远离音箱。"
+                    session.webError -> "电视未能启动 HTTPS，安卓话筒仍可使用。"
+                    else -> "用相机扫码，在 Safari 中点「点击开麦」。\n若遇证书提示，先选下方「首次设置」。"
+                }
+                code.text = when {
+                    setup -> server?.identity?.fingerprint?.chunked(16)?.joinToString("\n").orEmpty()
+                    session == null -> "安卓话筒与外接麦克风仍可使用"
+                    else -> "安卓话筒  ${address.hostAddress}  /  ${session.code}"
+                }
                 toggle.text = if (session == null) "开启话筒" else "关闭话筒"
+                help.text = if (setup) "返回扫码" else "首次设置"
                 level.text = "人声 $micVolume%"
+                val layout = "${setup}|${session == null}|${session?.webError}|${server != null}"
+                if (layout != lastLayout) {
+                    fitDialogToScreen(dialog, scroll, panel, 664)
+                    lastLayout = layout
+                }
                 main.postDelayed(this, 400)
             }
         }
         dialog.showForTv {
             refresh.run()
-            fitDialogToScreen(dialog, scroll, panel, 560)
             toggle.requestFocus()
         }
     }
@@ -3728,6 +3820,8 @@ class MainActivity : AppCompatActivity() {
         remoteServer.start(
             address,
             object : LocalRemoteServer.Callback {
+            override fun micCertificate(): ByteArray? = phoneMic?.takeIf { it.allowCertificate }
+                ?.web?.identity?.root?.encoded
             override fun handle(
                 method: String,
                 path: String,
