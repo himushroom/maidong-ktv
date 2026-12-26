@@ -1,6 +1,8 @@
 'use strict';
 const el = id => document.getElementById(id);
 const key = location.hash.slice(1);
+const micId = Array.from(crypto.getRandomValues(new Uint8Array(8)),
+  byte => byte.toString(16).padStart(2, '0')).join('');
 const mic = el('mic');
 const gain = el('gain');
 const bars = Array.from({length: 35}, () => el('meter').appendChild(document.createElement('i')));
@@ -88,16 +90,17 @@ async function send(item, samples) {
   try {
     const response = await fetch('/pcm', {
       method:'POST', signal:item.abort.signal,
-      headers:{'Content-Type':'application/octet-stream','X-Mic-Key':key,'X-Frame':String(++sequence)},
+      headers:{'Content-Type':'application/octet-stream','X-Mic-Key':key,'X-Mic-Id':micId,'X-Frame':String(++sequence)},
       body:pcm.buffer
     });
-    await response.text();
+    const count = Number(await response.text());
     if (current !== item) return;
-    if (response.status === 409) return stop('已有话筒在使用，请先关闭另一部手机');
+    if (response.status === 409) return stop(`已有 ${count} 人开麦，等有人关麦后再试`);
     if (!response.ok) return offline();
-    if (!item.heard) {
-      item.heard = true;
-      display('点击关麦', '传声中', '电视已接收 · 请远离音箱', true);
+    if (item.count !== count) {
+      item.count = count;
+      display('点击关麦', count > 1 ? `${count} 人合唱` : '传声中',
+        count > 1 ? '下方滑块只调节你的人声' : '电视已接收 · 请远离音箱', true);
     }
     clearTimeout(item.watchdog);
     item.watchdog = setTimeout(() => { if (current === item) offline(); }, 2500);
@@ -107,7 +110,7 @@ async function send(item, samples) {
 
 async function start() {
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-    return stop('请在 Safari 中打开，并核对电视上的「首次设置」');
+    return stop('请用 Safari 或 Chrome 打开，核对电视上的「首次设置」');
   }
   const item = {pending:0, abort:new AbortController()};
   current = item;
@@ -155,7 +158,7 @@ async function start() {
     }
   } catch (error) {
     if (current === item) stop(error.name === 'NotAllowedError'
-      ? '请检查 Safari 的麦克风权限和电视「首次设置」'
+      ? '请检查浏览器麦克风权限和电视「首次设置」'
       : '无法打开麦克风，请关闭其他录音应用后重试');
   }
 }

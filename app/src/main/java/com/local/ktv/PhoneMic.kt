@@ -18,8 +18,9 @@ import kotlin.concurrent.thread
 internal class PhoneMic(val address: InetAddress, initialVolume: Int) {
     val code = (100000 + SecureRandom().nextInt(900000)).toString()
     @Volatile var volume = initialVolume
-    @Volatile var receiving = false
-        private set
+    private val mixer = MicMixer(code)
+    val activeCount get() = mixer.activeCount
+    private val audioReady = java.util.concurrent.Semaphore(0)
     @Volatile private var stopped = false
     @Volatile private var socket: DatagramSocket? = null
 
@@ -33,14 +34,8 @@ internal class PhoneMic(val address: InetAddress, initialVolume: Int) {
             field = value
         }
     @Volatile private var waitingSince = 0L
-    @Volatile private var last = 0L
-    private var owner = ""
-    private var sequence = -1L
-    private var output: AudioTrack? = null
-    private var applied = -1
-
     fun start(context: android.content.Context, onEnd: (String) -> Unit) {
-        last = SystemClock.elapsedRealtime()
+        waitingSince = SystemClock.elapsedRealtime()
         thread(name = "KTV HTTPS setup") {
             try {
                 if (android.os.Build.VERSION.SDK_INT < 21) {
@@ -55,7 +50,9 @@ internal class PhoneMic(val address: InetAddress, initialVolume: Int) {
                 }
                 if (stopped) return@thread
                 val server = WebMicServer(ip, identity, pages, { peer, seq, pcm ->
-                    play("web:$peer", seq, 24000, 1, pcm, 0, pcm.size)
+                    if (stopped) 0 else mixer.web(peer, seq, pcm, SystemClock.elapsedRealtime()).also {
+                        if (it > 0) wakePlayer()
+                    }
                 })
                 server.start(6000, true)
                 web = server
@@ -75,7 +72,15 @@ internal class PhoneMic(val address: InetAddress, initialVolume: Int) {
                     if (stopped) return@thread
                     udp.bind(InetSocketAddress(address, Vban.PORT))
                     udp.soTimeout = 200
-                    udp.receiveBufferSize = 8192
+                    udp.receiveBufferSize = 32768
+                    thread(name = "KTV voice mix") {
+                        try {
+                            playMix()
+                        } catch (_: Exception) {
+                            // End the session through the receiver's normal error path.
+                            udp.close()
+                        }
+                    }
                     listen(udp)
                 }
             } catch (_: java.net.BindException) {
@@ -86,8 +91,8 @@ internal class PhoneMic(val address: InetAddress, initialVolume: Int) {
                 socket = null
                 val notify = !stopped
                 stopped = true
+                audioReady.release()
                 closeWeb()
-                releaseAudio()
                 if (notify) onEnd(message)
             }
         }
@@ -104,79 +109,62 @@ internal class PhoneMic(val address: InetAddress, initialVolume: Int) {
         socket?.close()
     }
 
+    private fun wakePlayer() {
+        if (audioReady.availablePermits() == 0) audioReady.release()
+    }
+
     private fun listen(udp: DatagramSocket) {
-        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-        val filter = Vban.Filter(code)
         val bytes = ByteArray(Vban.MAX_BYTES + 1)
         val packet = DatagramPacket(bytes, bytes.size)
         while (!stopped) {
-            val idle = SystemClock.elapsedRealtime() - last
-            if (idle >= 120000 && !allowCertificate &&
-                SystemClock.elapsedRealtime() - waitingSince >= 120000) break
-            if (idle >= 600 && receiving) releaseIfIdle()
+            val last = maxOf(mixer.lastAudio, waitingSince)
+            if (!allowCertificate && SystemClock.elapsedRealtime() - last >= 120000) break
             packet.length = bytes.size
             try {
                 udp.receive(packet)
             } catch (_: SocketTimeoutException) {
                 continue
             }
-            if (filter.accept(bytes, packet.length, packet.address, SystemClock.elapsedRealtime())) {
-                play("udp", null, filter.rate, filter.channels, bytes, Vban.HEADER, packet.length)
+            if (mixer.udp(packet.address, packet.port, bytes, packet.length, SystemClock.elapsedRealtime())) {
+                wakePlayer()
             }
         }
     }
 
-    @Synchronized private fun releaseIfIdle() {
-        if (SystemClock.elapsedRealtime() - last >= 600) releaseAudio()
-    }
-
-    @Synchronized private fun releaseAudio() {
-        output?.release()
-        output = null
-        receiving = false
-        applied = -1
-        sequence = -1
-        owner = ""
-    }
-
-    /** HTTPS and VBAN share a single output. Drop stale frames and never mix two microphones. */
-    @Synchronized private fun play(source: String, seq: Long?, rate: Int, channels: Int,
-                                  data: ByteArray, start: Int, end: Int): Boolean {
-        if (stopped) return false
-        val now = SystemClock.elapsedRealtime()
-        if (now - last >= 600) releaseAudio()
-        if (owner.isNotEmpty() && owner != source) return false
-        if (seq != null && seq <= sequence) return true
-        owner = source
-        if (seq != null) sequence = seq
-        val track = output ?: openTrack(rate, channels).also { output = it }
-        val level = volume.coerceIn(0, 100)
-        if (level != applied) {
-            val gain = level / 100f
-            @Suppress("DEPRECATION")
-            track.setStereoVolume(gain, gain)
-            applied = level
-        }
-        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
-        var offset = start
-        while (!stopped && offset < end) {
-            val written = track.write(data, offset, end - offset)
-            check(written > 0)
-            offset += written
-        }
-        last = SystemClock.elapsedRealtime()
-        receiving = !stopped
-        return receiving
-    }
-
+    /** Only this thread owns AudioTrack. Blocking writes pace the mixer independently of network I/O. */
     @Suppress("DEPRECATION")
-    private fun openTrack(rate: Int, channels: Int): AudioTrack {
-        val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
-        val format = AudioFormat.ENCODING_PCM_16BIT
-        val minimum = AudioTrack.getMinBufferSize(rate, mask, format)
-        check(minimum > 0)
-        // Android mixes this stream with IJK accompaniment. No focus request or player restart.
-        return AudioTrack(AudioManager.STREAM_MUSIC, rate, mask, format,
-            maxOf(minimum, rate / 50 * channels * 2), AudioTrack.MODE_STREAM)
+    private fun playMix() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        val samples = ShortArray(MicMixer.BLOCK)
+        while (!stopped) {
+            audioReady.acquire()
+            if (stopped || mixer.activeCount == 0) continue
+            val mask = AudioFormat.CHANNEL_OUT_MONO
+            val format = AudioFormat.ENCODING_PCM_16BIT
+            val minimum = AudioTrack.getMinBufferSize(MicMixer.RATE, mask, format)
+            check(minimum > 0)
+            val track = AudioTrack(AudioManager.STREAM_MUSIC, MicMixer.RATE, mask, format,
+                maxOf(minimum, MicMixer.BLOCK * 4), AudioTrack.MODE_STREAM)
+            try {
+                var applied = -1
+                track.play()
+                while (!stopped && mixer.render(samples, SystemClock.elapsedRealtime())) {
+                    val level = volume.coerceIn(0, 100)
+                    if (level != applied) {
+                        val gain = level / 100f
+                        track.setStereoVolume(gain, gain)
+                        applied = level
+                    }
+                    var offset = 0
+                    while (!stopped && offset < samples.size) {
+                        val written = track.write(samples, offset, samples.size - offset)
+                        check(written > 0)
+                        offset += written
+                    }
+                }
+            } finally {
+                track.release()
+            }
+        }
     }
 }

@@ -3416,6 +3416,15 @@ class MainActivity : AppCompatActivity() {
         phoneMic = null
     }
 
+    // Use the 24dp allowance in fitDialogToScreen instead of the theme's variable dialog insets.
+    private fun AlertDialog.useQrPanelInsets() {
+        window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val inset = dp(12)
+            decorView.setPadding(inset, inset, inset, inset)
+        }
+    }
+
     private fun showPhoneMicDialog() {
         val address = Vban.privateAddress(localIp())
         if (address == null) {
@@ -3451,7 +3460,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, 0, 0)
         }
-        val heading = label("iPhone 随身话筒", if (compact) 19 else 23, Color.WHITE).apply {
+        val heading = label("随身话筒", if (compact) 19 else 23, Color.WHITE).apply {
             setTypeface(typeface, Typeface.BOLD)
         }
         val details = label("", if (compact) 13 else 15, soft)
@@ -3549,28 +3558,36 @@ class MainActivity : AppCompatActivity() {
                     session.webError -> "网页不可用\n可用安卓话筒"
                     else -> "准备二维码…"
                 }
+                val count = session?.activeCount ?: 0
                 status.text = when {
                     setup -> "首次设置   /   核对证书"
                     session == null -> "手机话筒   /   未开启"
-                    session.receiving -> "手机话筒   /   已收到声音"
-                    else -> "手机话筒   /   等待传声"
+                    count == 0 -> "等待开麦   ·   0 / ${MicMixer.LIMIT}"
+                    count == 1 -> "已收到声音   ·   1 / ${MicMixer.LIMIT}"
+                    else -> "合唱中   ·   $count / ${MicMixer.LIMIT}"
                 }
-                heading.text = if (setup) "仅在自家电视上设置" else "iPhone 随身话筒"
+                heading.text = when {
+                    setup -> "仅在自家电视上设置"
+                    count == MicMixer.LIMIT -> "话筒已满"
+                    session == null -> "随身话筒"
+                    else -> "扫码加入合唱"
+                }
                 details.text = when {
                     setup -> "扫码下载，先核对 SHA-256 指纹再安装。\n在「关于本机 → 证书信任设置」开启信任。"
-                    session == null -> "连接同一家庭网络，开启后用相机扫码。\n先调低电视音量，手机远离音箱。"
+                    session == null -> "最多 ${MicMixer.LIMIT} 部手机同时开麦，连接同一家庭网络。\n先调低电视音量，手机远离音箱。"
                     session.webError -> "电视未能启动 HTTPS，安卓话筒仍可使用。"
-                    else -> "用相机扫码，在 Safari 中点「点击开麦」。\n若遇证书提示，先选下方「首次设置」。"
+                    count == MicMixer.LIMIT -> "有人关麦后，其他人就可以加入。\n每部手机可以单独调节人声。"
+                    else -> "每人扫左侧同一个码，用 Safari 或 Chrome 开麦。\n若遇证书提示，先选下方「首次设置」。"
                 }
                 code.text = when {
                     setup -> server?.identity?.fingerprint?.chunked(16)?.joinToString("\n").orEmpty()
                     session == null -> "安卓话筒与外接麦克风仍可使用"
-                    else -> "安卓话筒  ${address.hostAddress}  /  ${session.code}"
+                    else -> "安卓 App  ${address.hostAddress}  /  ${session.code}"
                 }
                 toggle.text = if (session == null) "开启话筒" else "关闭话筒"
                 help.text = if (setup) "返回扫码" else "首次设置"
                 level.text = "人声 $micVolume%"
-                val layout = "${setup}|${session == null}|${session?.webError}|${server != null}"
+                val layout = "${setup}|${session == null}|${session?.webError}|${server != null}|${count == MicMixer.LIMIT}"
                 if (layout != lastLayout) {
                     fitDialogToScreen(dialog, scroll, panel, 664)
                     lastLayout = layout
@@ -3579,6 +3596,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.showForTv {
+            dialog.useQrPanelInsets()
             refresh.run()
             toggle.requestFocus()
         }
@@ -3676,35 +3694,52 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) },
             )
         }
-        val confirm = TextView(this).apply {
-            text = "确 定"
-            textSize = if (compact) 13f else 15f
-            setTextColor(Color.rgb(59, 18, 92))
-            gravity = Gravity.CENTER
-            isClickable = true
-            isFocusable = true
-            background = ContextCompat.getDrawable(context, R.drawable.bg_confirm_gold)
-            setPadding(dp(30), dp(if (compact) 6 else 8), dp(30), dp(if (compact) 6 else 8))
+        // Keep the two actions aligned. The white focus ring moves without changing their colors.
+        fun addAction(title: String, colors: IntArray, ink: Int): TextView {
+            fun fill(focused: Boolean) = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors).apply {
+                cornerRadius = dp(10).toFloat()
+                if (focused) setStroke(dp(2), Color.WHITE)
+            }
+            val view = TextView(this).apply {
+                id = View.generateViewId()
+                text = title
+                textSize = if (compact) 14f else 16f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(ink)
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = true
+                background = StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed), fill(true))
+                    addState(intArrayOf(android.R.attr.state_focused), fill(true))
+                    addState(intArrayOf(), fill(false))
+                }
+                val inset = dp(if (compact) 7 else 9)
+                setPadding(dp(6), inset, dp(6), inset)
+            }
+            info.addView(view, LinearLayout.LayoutParams(dp(if (compact) 136 else 160), -2).apply {
+                topMargin = dp(if (compact) 8 else 10)
+            })
+            return view
         }
-        info.addView(
-            confirm,
-            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(if (compact) 8 else 12) },
-        )
-        var dialogRef: AlertDialog? = null
-        val micButton = button("手机话筒") {
-            dialogRef?.dismiss()
-            showPhoneMicDialog()
-        }
-        micButton.textSize = if (compact) 14f else 16f
-        info.addView(micButton, LinearLayout.LayoutParams(-2, -2))
+        val confirm = addAction("确 定", intArrayOf(Color.rgb(255, 214, 128), Color.rgb(255, 166, 87)),
+            Color.rgb(70, 33, 45))
+        val micButton = addAction("手机话筒", intArrayOf(Color.rgb(111, 239, 205), Color.rgb(76, 202, 224)),
+            Color.rgb(14, 44, 59))
+        confirm.nextFocusDownId = micButton.id
+        micButton.nextFocusUpId = confirm.id
         panel.addView(info, LinearLayout.LayoutParams(infoWidth, -2))
         val scroll = android.widget.ScrollView(this).apply { addView(panel) }
-        confirm.setOnClickListener { dialogRef?.dismiss() }
         val dialog = AlertDialog.Builder(this)
             .setView(scroll)
             .create()
-        dialogRef = dialog
+        confirm.setOnClickListener { dialog.dismiss() }
+        micButton.setOnClickListener {
+            dialog.dismiss()
+            showPhoneMicDialog()
+        }
         dialog.showForTv {
+            dialog.useQrPanelInsets()
             fitDialogToScreen(
                 dialog = dialog,
                 scroll = scroll,
@@ -3712,7 +3747,6 @@ class MainActivity : AppCompatActivity() {
                 preferredWidthDp = if (compact) 420 else 520,
                 widthRatio = 0.9f,
             )
-            TvFocusStyler.installAction(confirm)
             confirm.requestFocus()
         }
     }
