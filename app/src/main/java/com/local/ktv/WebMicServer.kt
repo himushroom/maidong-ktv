@@ -11,7 +11,7 @@ internal class WebMicServer(
     private val ip: String,
     val identity: MicIdentity,
     private val assets: Map<String, String>,
-    private val consume: (String, Long, ByteArray) -> Boolean,
+    private val consume: (String, Long, ByteArray) -> Int,
     port: Int = 8764
 ) : NanoHTTPD(ip, port) {
     private val token = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -27,7 +27,8 @@ internal class WebMicServer(
         setAsyncRunner(object : DefaultAsyncRunner() {
             private val clients = HashSet<ClientHandler>()
             @Synchronized override fun exec(handler: ClientHandler) {
-                if (clients.size >= 12) return handler.close()
+                // Allow several concurrent requests and idle keep-alive sockets per phone.
+                if (clients.size >= (MicMixer.LIMIT + 1) * 6) return handler.close()
                 clients.add(handler)
                 super.exec(handler)
             }
@@ -69,8 +70,12 @@ internal class WebMicServer(
             return reply(Status.BAD_REQUEST)
         val seq = h["x-frame"]?.toLongOrNull() ?: return reply(Status.BAD_REQUEST)
         if (seq !in 0..Int.MAX_VALUE.toLong()) return reply(Status.BAD_REQUEST)
+        val id = h["x-mic-id"].orEmpty()
+        if (id.length != 16 || !id.all { it in '0'..'9' || it in 'a'..'f' }) return reply(Status.BAD_REQUEST)
         val data = ByteArray(size)
         DataInputStream(session.inputStream).readFully(data)
-        return if (consume(peer, seq, data)) reply(Status.OK, "ok") else reply(Status.CONFLICT)
+        val active = consume("$peer:$id", seq, data)
+        return if (active > 0) reply(Status.OK, active.toString())
+        else reply(Status.CONFLICT, MicMixer.LIMIT.toString())
     }
 }
