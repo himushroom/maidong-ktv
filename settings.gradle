@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "麦动"
 include ":app"
+include ":mic"

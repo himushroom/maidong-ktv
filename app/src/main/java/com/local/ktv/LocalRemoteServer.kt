@@ -173,6 +173,8 @@ class LocalRemoteServer(private val context: Context) {
         ApiResponse(404, error("ASSET_NOT_FOUND", "页面资源缺失"))
     }
 
+    // ktv_logo 是未编译成 XML 的 nodpi PNG，网页需要原始文件字节。
+    @android.annotation.SuppressLint("ResourceType")
     private fun logoAsset(): ApiResponse = try {
         val bytes = context.resources.openRawResource(R.drawable.ktv_logo).use { it.readBytes() }
         ApiResponse(200, contentType = "image/png", bytes = bytes)

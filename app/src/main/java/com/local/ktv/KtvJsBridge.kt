@@ -105,10 +105,10 @@ class KtvJsBridge(context: Context) {
             }
             try {
                 val cached = File(appContext.filesDir, CACHE_FILE)
-                val cachedScript = cached.takeIf(::isValidScript)?.readText(Charsets.UTF_8)
+                val cachedScript = if (BuildConfig.HOME_BUILD) null else cached.takeIf(::isValidScript)?.readText(Charsets.UTF_8)
                 loadedFromCache = cachedScript != null
                 createWebView(cachedScript ?: readAssetScript(), callback)
-                updateCache(cached)
+                if (!BuildConfig.HOME_BUILD) updateCache(cached)
                 // 看门狗：onPageFinished 一直不回调（WebView 静默失效）时给出**明确原因**。
                 // 否则远程日志里只会看到反复的「15s 未就绪」，不知道卡在哪一步。
                 mainHandler.postDelayed({

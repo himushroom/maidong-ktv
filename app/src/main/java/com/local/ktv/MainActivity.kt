@@ -1,6 +1,7 @@
 package com.local.ktv
 
 import android.Manifest
+import com.local.phoneaudio.Vban
 import android.annotation.TargetApi
 import android.app.AlertDialog
 import android.content.DialogInterface
@@ -175,6 +176,7 @@ class MainActivity : AppCompatActivity() {
      */
     val store: KtvStore = KtvStore()
     private val remoteServer by lazy { LocalRemoteServer(this) }
+    private var phoneMic: PhoneMic? = null
     @Volatile private var remoteStateVersion = 1L
     private val remoteSongCache = Collections.synchronizedMap(LinkedHashMap<String, Song>())
 
@@ -198,6 +200,7 @@ class MainActivity : AppCompatActivity() {
     private val remoteNetworkMonitor = object : Runnable {
         override fun run() {
             val ip = localIp().takeIf { LocalRemoteServer.isPrivateIpv4(it) }
+            if (phoneMic != null && phoneMic?.address?.hostAddress != ip) stopPhoneMic()
             // 无可用局域网 IP(离线/切换中): 不做重启与刷新, 避免每 5s 空转(网络恢复由
             // KtvNetworkMonitor 的回调负责)。
             if (ip.isNullOrEmpty()) {
@@ -516,7 +519,7 @@ class MainActivity : AppCompatActivity() {
         init("abe235a87118f6de", "080027deed4f")
         playbackEngine = KtvPlaybackEngine(applicationContext)
         // 远程日志系统(GlogCenter): 启动即上报设备/网络信息。
-        MiliLog.init(applicationContext)
+        if (!BuildConfig.HOME_BUILD) MiliLog.init(applicationContext)
         // ⚠️ STORAGE 探测含真实建目录/写盘与 /proc/mounts 读取，**不能放在主线程**，
         // 而且必须在 refreshLogDeviceContext() 之后，否则这一行的
         // serverip/clientip/user/traceid 全是 undefined（旧日志就是这样，无法按设备检索）。
@@ -783,7 +786,13 @@ class MainActivity : AppCompatActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    override fun onStop() {
+        stopPhoneMic()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        stopPhoneMic()
         super.onDestroy()
         io.shutdownNow()
         main.removeCallbacks(lyricTicker)
@@ -810,6 +819,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkAppUpdate(manual: Boolean) {
+        if (BuildConfig.HOME_BUILD) {
+            if (manual) toast("家庭版请用同一签名的安装包手动更新")
+            return
+        }
         if (updateCheckStarted) return
         updateCheckStarted = true
         if (manual) toast("正在检查更新...")
@@ -2147,6 +2160,11 @@ class MainActivity : AppCompatActivity() {
                     View.OnClickListener { v: View? -> toast("麦克风音量由功放/混音器硬件调节") })
                 addSettingsItem(
                     content,
+                    "手机话筒",
+                    "局域网传声",
+                    View.OnClickListener { showPhoneMicDialog() })
+                addSettingsItem(
+                    content,
                     "原唱模式",
                     if (originalVocal) "开" else "关",
                     View.OnClickListener { v: View? -> toggleOriginalVocal() })
@@ -3151,7 +3169,7 @@ class MainActivity : AppCompatActivity() {
                 + "\n声道模式：" + vocalChannelMode
                 + "\n演唱模式：" + singMode
                 + "\n音乐音量：" + musicVolume
-                + "\n麦克风音量：" + micVolume
+                + "\n手机话筒音量：" + micVolume
                 + "\n音调：" + tone
                 + "\n气氛：" + atmosphere
                 + "\n评分：" + scoreSummary()
@@ -3393,6 +3411,87 @@ class MainActivity : AppCompatActivity() {
         right.addView(label("导入目录：" + library.importDir.getAbsolutePath(), 18, Color.LTGRAY))
     }
 
+    private fun stopPhoneMic() {
+        phoneMic?.stop()
+        phoneMic = null
+    }
+
+    private fun showPhoneMicDialog() {
+        val address = Vban.privateAddress(localIp())
+        if (address == null) {
+            stopPhoneMic()
+            toast("请将电视和手机连到同一个家庭局域网")
+            return
+        }
+        if (phoneMic?.address != address) stopPhoneMic()
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            background = ContextCompat.getDrawable(context, R.drawable.bg_tuning_dialog)
+        }
+        val status = label("", 18, GOLD)
+        val details = label("", 17, Color.WHITE)
+        val level = label("", 16, GOLD).apply { gravity = Gravity.CENTER }
+        panel.addView(status)
+        panel.addView(details)
+        panel.addView(label("安卓打开「麦动话筒」输入电视 IP 和话筒码。\niPhone 用 VBAN Talkie，流名填话筒码，选 48 kHz / 16 位 / 单声道。", 14, Color.WHITE))
+        panel.addView(label("先调低电视音量，远离音箱。仅限可信家庭网络，音频未加密。", 13, Color.LTGRAY))
+        val scroll = android.widget.ScrollView(this).apply { addView(panel) }
+        val dialog = AlertDialog.Builder(this).setView(scroll).create()
+        val toggle = button("") {
+            if (phoneMic != null) {
+                stopPhoneMic()
+            } else {
+                val session = PhoneMic(address, micVolume)
+                phoneMic = session
+                session.start { message ->
+                    main.post {
+                        if (phoneMic === session) {
+                            stopPhoneMic()
+                            toast(message)
+                        }
+                    }
+                }
+            }
+        }
+        fun changeVolume(delta: Int) {
+            micVolume = (micVolume + delta).coerceIn(0, 100)
+            phoneMic?.volume = micVolume
+            level.text = "人声 $micVolume%"
+            saveState()
+            remoteStateVersion++
+        }
+        val controls = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            addView(toggle)
+            addView(button("－") { changeVolume(-5) })
+            addView(level)
+            addView(button("＋") { changeVolume(5) })
+            addView(button("返回") { dialog.dismiss() })
+        }
+        panel.addView(controls)
+        val refresh = object : Runnable {
+            override fun run() {
+                if (!dialog.isShowing) return
+                val session = phoneMic
+                status.text = when {
+                    session == null -> "手机话筒 · 已关闭"
+                    session.receiving -> "手机话筒 · 已收到声音"
+                    else -> "手机话筒 · 等待传声（空闲 2 分钟关闭）"
+                }
+                details.text = "电视 IP  ${address.hostAddress}    UDP  ${Vban.PORT}\n话筒码  ${session?.code ?: "开启后显示"}"
+                toggle.text = if (session == null) "开启话筒" else "关闭话筒"
+                level.text = "人声 $micVolume%"
+                main.postDelayed(this, 400)
+            }
+        }
+        dialog.showForTv {
+            refresh.run()
+            fitDialogToScreen(dialog, scroll, panel, 560)
+            toggle.requestFocus()
+        }
+    }
+
     private fun showMobileRemoteDialog() {
         // 自愈:服务没在跑就先尝试启动(可能因网络切换/瞬时问题停止过)。
         if (!remoteServer.isRunning()) startRemoteServer()
@@ -3499,9 +3598,15 @@ class MainActivity : AppCompatActivity() {
             confirm,
             LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(if (compact) 8 else 12) },
         )
+        var dialogRef: AlertDialog? = null
+        val micButton = button("手机话筒") {
+            dialogRef?.dismiss()
+            showPhoneMicDialog()
+        }
+        micButton.textSize = if (compact) 14f else 16f
+        info.addView(micButton, LinearLayout.LayoutParams(-2, -2))
         panel.addView(info, LinearLayout.LayoutParams(infoWidth, -2))
         val scroll = android.widget.ScrollView(this).apply { addView(panel) }
-        var dialogRef: AlertDialog? = null
         confirm.setOnClickListener { dialogRef?.dismiss() }
         val dialog = AlertDialog.Builder(this)
             .setView(scroll)
@@ -3998,11 +4103,13 @@ class MainActivity : AppCompatActivity() {
 
     /** 远程日志: 把设备网卡 IP 与设备标识同步给日志客户端(GlogCenter 的 clientip/user/traceid)。 */
     private fun refreshLogDeviceContext() {
+        if (BuildConfig.HOME_BUILD) return
         MiliLog.updateDeviceContext(ip = localIp(), deviceId = deviceMac())
     }
 
     /** 远程日志: App 启动时上报设备信息(异步, 尽力而为)。 */
     private fun reportDeviceBootInfo() {
+        if (BuildConfig.HOME_BUILD) return
         Thread({
             try {
                 val sb = StringBuilder()
@@ -4297,9 +4404,14 @@ class MainActivity : AppCompatActivity() {
         main.post {
             if (vocal.isNotEmpty()) originalVocal = vocal == "original"
             music?.let { musicVolume = it }
-            mic?.let { micVolume = it }
-            applyPlaybackMode()
-            playerController?.setVocalMode(originalVocal)
+            mic?.let {
+                micVolume = it
+                phoneMic?.volume = it
+            }
+            if (music != null || vocal.isNotEmpty()) {
+                applyPlaybackMode()
+                playerController?.setVocalMode(originalVocal)
+            }
             saveState()
             remoteStateVersion++
         }
@@ -9140,7 +9252,8 @@ class MainActivity : AppCompatActivity() {
             SettingsEntry(
                 R.drawable.ott_ic_data_upgrade,
                 "应用更新",
-                "当前版本 ${BuildConfig.VERSION_NAME}，更新来源：Gitea Release",
+                if (BuildConfig.HOME_BUILD) "家庭版 ${BuildConfig.VERSION_NAME} · 手动安装更新"
+                else "当前版本 ${BuildConfig.VERSION_NAME}，更新来源：Gitea Release",
                 "检查更新",
             ) { checkAppUpdate(true) },
             SettingsEntry(R.drawable.ott_ic_about_us, "关于", actionText = "查看") { showAboutDialog() },
@@ -9513,7 +9626,7 @@ class MainActivity : AppCompatActivity() {
                         // Android 4.4 没有带 defStyleRes 的 4 参构造器(API 21 引入),
                         // 手动套用 LoadingProgressBar 里同样的 indeterminate drawable。
                         ProgressBar(this@MainActivity).apply {
-                            indeterminateDrawable = ContextCompat.getDrawable(this@MainActivity, R.anim.loading_anim)
+                            indeterminateDrawable = ContextCompat.getDrawable(this@MainActivity, R.drawable.loading_anim)
                         }
                     },
                     LinearLayout.LayoutParams(dp(54), dp(54)).apply { topMargin = dp(22) },
@@ -9784,6 +9897,7 @@ class MainActivity : AppCompatActivity() {
         }
         val scroll = android.widget.ScrollView(this).apply { addView(body) }
         val dialog = AlertDialog.Builder(this).setTitle("声音设置")
+            .setNeutralButton("手机话筒") { _, _ -> showPhoneMicDialog() }
             .setView(scroll)
             .setNegativeButton("关闭", null)
             .setPositiveButton("确认") { _, _ ->

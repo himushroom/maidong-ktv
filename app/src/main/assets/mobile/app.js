@@ -76,9 +76,7 @@ async function refresh() {
     $("#musicVolume").value = data.musicVolume ?? 85;
     $("#micVolume").value = data.micVolume ?? 70;
     $("#musicValue").textContent = data.musicVolume ?? 85;
-    // 麦克风音量由功放/混音器硬件调节(滑杆已禁用), 仅保留显示值。
-    const micHw = $("#micValue");
-    if (micHw) micHw.textContent = data.micVolume ?? 70;
+    $("#micValue").textContent = data.micVolume ?? 70;
     $("#original").classList.toggle("active", data.vocalMode === "original");
     $("#accompany").classList.toggle("active", data.vocalMode !== "original");
     $("#nextSong").textContent = data.next?.title || "队列为空";
@@ -328,7 +326,10 @@ $("#searchForm").addEventListener("submit", (event) => { event.preventDefault();
 $("#more").addEventListener("click", () => search(false));
 $("#hotPrev").addEventListener("click", () => loadHot(uiState.hotPage - 1));
 $("#hotNext").addEventListener("click", () => loadHot(uiState.hotPage + 1));
-// 音乐音量可调; 麦克风音量由功放硬件控制, 不再向设备发送无效果请求。
+// 手机话筒只调节电视接收的人声，外接麦克风仍由功放控制。
+attachThumbOnlyDrag($("#micVolume"));
+$("#micVolume").addEventListener("input", (event) => { $("#micValue").textContent = event.target.value; });
+$("#micVolume").addEventListener("change", (event) => updateAudio({ micVolume: Number(event.target.value) }));
 attachThumbOnlyDrag($("#musicVolume"));
 $("#musicVolume").addEventListener("input", (event) => { $("#musicValue").textContent = event.target.value; });
 $("#musicVolume").addEventListener("change", (event) => updateAudio({ musicVolume: Number(event.target.value) }));
