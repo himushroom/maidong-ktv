@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16122d">
+<title>麦动 KTV · 随身话筒</title>
+<link rel="stylesheet" href="mic.css">
+<script defer src="capture.js"></script>
+<script defer src="mic.js"></script>
+</head>
+<body>
+<main>
+<header>
+  <div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M4 14v5m6-10v15m6-20v24m6-19v15m6-10v5"/></svg>麦动 <b>KTV</b></div>
+  <span id="connection">正在连接</span>
+</header>
+<div class="headline">
+  <h1>随身话筒</h1>
+  <div class="television"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="4" width="20" height="14" rx="3"/><path d="M8 21h8"/></svg><span id="host">客厅电视</span></div>
+</div>
+<section class="stage">
+  <div class="halo"></div><div class="track"></div>
+  <button id="mic" type="button" aria-pressed="false" disabled>
+    <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round">
+      <rect x="21" y="5" width="22" height="37" rx="11"/><path d="M12 30v2a20 20 0 0 0 40 0v-2M32 52v7M23 59h18"/>
+      <path id="slash" d="M9 9l46 46"/>
+    </svg>
+    <strong id="action">准备中</strong>
+  </button>
+</section>
+<div id="meter" aria-hidden="true"></div>
+<p id="message" role="status">正在确认电视连接…</p>
+<section class="volume">
+  <label for="gain">人声强度 <output id="value">80%</output></label>
+  <div class="slider">
+    <svg width="20" height="20" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6"/></svg>
+    <input id="gain" type="range" min="0" max="100" value="80" aria-label="人声强度">
+    <svg width="20" height="20" viewBox="0 0 24 24"><path d="M2 9h4l5-4v14l-5-4H2zM15 9q3 3 0 6M18 6q6 6 0 12"/></svg>
+  </div>
+</section>
+<footer>保持此页在前台 · 离开页面自动关麦</footer>
+</main>
+</body>
+</html>

@@ -15,8 +15,8 @@ android {
         buildConfigField "boolean", "HOME_BUILD", homeBuild.toString()
         minSdk 19
         targetSdk 25
-        versionCode 43
-        versionName "1.6.0"
+        versionCode 44
+        versionName "1.6.1"
         ndk {
             // 双 ABI 打包:兼容 64 位(Exynos 1580 等 arm64-v8a)与 32 位设备(极米 Play 超越版
             // 的 Amlogic 950X2/S905X2 采用 32 位 Android 用户态,必须包含 armeabi-v7a,否则
@@ -113,6 +113,8 @@ configurations.all {
 }
 
 dependencies {
+    implementation "org.nanohttpd:nanohttpd:2.3.1"
+    implementation "org.bouncycastle:bcpkix-jdk15to18:1.80"
     implementation files('libs/original-ijk-runtime.jar')
     implementation "androidx.core:core:1.12.0"
     implementation "androidx.appcompat:appcompat:1.6.1"
