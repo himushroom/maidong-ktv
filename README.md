@@ -49,7 +49,13 @@
 - 根证书的信任范围是整个系统。参照 [Apple 官方说明](https://support.apple.com/zh-cn/102390) 在「设置 → 通用 → 关于本机 → 证书信任设置」只开启刚核对过的那一项。电视点「返回扫码」，重新扫话筒码。若仍有警告，请检查时间、IP 和证书是否匹配。
 - 每台电视独立生成，根签名密钥只在初次签发时使用，不写入文件。仅服务器私钥及证书链保存在应用的非备份目录。电视 IP 改变、证书期满（180 天）或清空数据后需重新设置。建议路由器给电视保留固定地址。不再使用时先关闭信任，再在「VPN 与设备管理」中移除对应描述文件。
 
-开发调试可运行 `./gradlew -Pandroid.useAndroidX=true -PhomeBuild=true :app:assembleDebug :mic:assembleDebug :app:testDebugUnitTest`。家庭版构建使用独立包名，关闭 GlogCenter 远程日志、上游 APK 更新检查和脚本热更新。在线曲库、设备心跳和歌曲源仍使用原有网络服务。发布构建需自行配置签名并保管好密钥。单测覆盖 VBAN 数据包、格式、来源、乱序、重连、多人混音和名额释放。实机验收时请另测延迟、啸叫及外接设备。
+### 家庭版在线更新（1.6.3 起）
+
+使用原家庭版签名将电视端手动覆盖安装到 1.6.3 一次。之后每次启动会查询 [himushroom/maidong-ktv 的正式发布](https://github.com/himushroom/maidong-ktv/releases)，也可以在「设置 → 应用更新 → 检查更新」主动查询。新版本会下载到应用内部缓存。播放或手机话筒使用中时，自动更新只提示已下载，方便唱完再去设置中安装。系统可能要求允许麦动安装应用，确认更新时会中断播放。请勿卸载旧版。电视需要能访问 GitHub API 和附件下载服务，部分电视系统会限制应用内安装。
+
+仅推送代码不会发布 APK。仓库维护者发布时请递增 versionCode 和 versionName，以 `-PhomeBuild=true` 构建、使用与已安装家庭版相同的私有密钥签名，并校验签名。创建非草稿、非预发布的正式 GitHub Release，标签用 `v1.6.4` 这样的三段版本号，与 APK 一致。上传电视安装包，附件名为 `maidong-ktv-home.apk` 或 `maidong-ktv-home-1.6.4.apk`（替换为实际版本号）。安装包的签名、包名、版本必须匹配。不要上传私钥或签名配置。手机网页跟随电视端升级。
+
+开发调试可运行 `./gradlew -Pandroid.useAndroidX=true -PhomeBuild=true :app:assembleDebug :mic:assembleDebug :app:testDebugUnitTest`。家庭版构建使用独立包名，关闭 GlogCenter 远程日志、上游 APK 更新检查和脚本热更新，家庭版只从本仓库检查应用更新。在线曲库、设备心跳和歌曲源仍使用原有网络服务。发布构建需自行配置签名并保管好密钥。单测覆盖 VBAN 数据包、格式、来源、乱序、重连、多人混音和名额释放。实机验收时请另测延迟、啸叫及外接设备。
 
 ## 🎤 这是什么
 

@@ -196,6 +196,7 @@ class MainActivity : AppCompatActivity() {
     /** 播放页面右上角「网络未连接」提示。 */
     private var fullScreenNetworkBadge: TextView? = null
     private var updateCheckStarted = false
+    private var manualHomeCheck = false
     private var compactUi = false
     private val remoteNetworkMonitor = object : Runnable {
         override fun run() {
@@ -818,11 +819,68 @@ class MainActivity : AppCompatActivity() {
         if (::stateDatabase.isInitialized) stateDatabase.close()
     }
 
-    private fun checkAppUpdate(manual: Boolean) {
-        if (BuildConfig.HOME_BUILD) {
-            if (manual) toast("家庭版请用同一签名的安装包手动更新")
-            return
+    private fun installHomeUpdate(apk: File) {
+        runCatching {
+            if (!apk.isFile) return toast("缓存已清理，请重新检查更新")
+            // targetSdk 25 cannot query canRequestPackageInstalls reliably. Let Android
+            // present its own permission and install screens for this read-only URI.
+            AppUpdateManager.install(this, apk)
+        }.onFailure {
+            toast("无法启动安装，请检查电视是否允许麦动安装应用")
         }
+    }
+
+    private fun checkHomeUpdate(manual: Boolean) {
+        if (isFinishing || isDestroyed) return
+        if (manual) {
+            manualHomeCheck = true
+            toast("正在检查家庭版更新，有新版将自动下载")
+        }
+        if (updateCheckStarted) return
+        updateCheckStarted = true
+        val context = applicationContext
+        kotlin.concurrent.thread(name = "home-update") {
+            val result = runCatching { HomeUpdater.prepare(context) }
+            main.post {
+                updateCheckStarted = false
+                val requested = manualHomeCheck
+                manualHomeCheck = false
+                if (isFinishing || isDestroyed || !hasWindowFocus()) return@post
+                val update = result.getOrElse {
+                    Log.w(TAG, "Home update failed", it)
+                    if (requested) toast(if (it is java.io.IOException) "无法下载更新，请检查网络和电视存储空间"
+                        else it.message ?: "家庭版更新失败，请稍后重试")
+                    return@post
+                }
+                if (update == null) {
+                    if (requested) toast("家庭版 ${BuildConfig.VERSION_NAME}，暂无可用更新")
+                    return@post
+                }
+                if (!requested && (isFullScreen || phoneMic != null || (currentSong != null && playWhenPrepared))) {
+                    toast("家庭版 ${update.version} 已下载，可在设置 → 应用更新中安装")
+                    return@post
+                }
+                val notes = update.notes.takeIf { it.isNotEmpty() }?.let { "$it\n\n" }.orEmpty()
+                val dialog = AlertDialog.Builder(this)
+                    .setTitle("家庭版 ${update.version} 已下载")
+                    .setMessage("${notes}已核对安装包签名。安装将中断播放，首次更新可能需要允许麦动安装应用。")
+                    .setNegativeButton("稍后", null)
+                    .setPositiveButton("现在安装") { _, _ -> installHomeUpdate(update.apk) }
+                    .create()
+                dialog.showForTv(DialogInterface.BUTTON_POSITIVE) {
+                    val colors = android.content.res.ColorStateList(
+                        arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                        intArrayOf(Color.rgb(43, 20, 38), Color.WHITE),
+                    )
+                    dialog.getButton(DialogInterface.BUTTON_POSITIVE).setTextColor(colors)
+                    dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setTextColor(colors)
+                }
+            }
+        }
+    }
+
+    private fun checkAppUpdate(manual: Boolean) {
+        if (BuildConfig.HOME_BUILD) return checkHomeUpdate(manual)
         if (updateCheckStarted) return
         updateCheckStarted = true
         if (manual) toast("正在检查更新...")
@@ -9380,7 +9438,7 @@ class MainActivity : AppCompatActivity() {
             SettingsEntry(
                 R.drawable.ott_ic_data_upgrade,
                 "应用更新",
-                if (BuildConfig.HOME_BUILD) "家庭版 ${BuildConfig.VERSION_NAME} · 手动安装更新"
+                if (BuildConfig.HOME_BUILD) "家庭版 ${BuildConfig.VERSION_NAME} · 启动时自动检查并下载，确认后安装"
                 else "当前版本 ${BuildConfig.VERSION_NAME}，更新来源：Gitea Release",
                 "检查更新",
             ) { checkAppUpdate(true) },
